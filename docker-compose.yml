@@ -1,0 +1,81 @@
+# PvP Game Runtime — Single-Machine Multi-Container Setup
+#
+# Architecture:
+#   - engine: authoritative game server (lightweight, no ML deps)
+#   - player_a: agent container A
+#   - player_b: agent container B
+#   - IPC via Unix domain sockets on a shared tmpfs volume
+#
+# Resource limits enforce isolation: a heavy ML model in an agent
+# container cannot starve the engine of CPU or memory.
+
+volumes:
+  pvp_sockets:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1m
+
+services:
+  engine:
+    build:
+      context: .
+      dockerfile: engine/Dockerfile
+    volumes:
+      - pvp_sockets:/tmp/pvp_sockets
+    environment:
+      - TICK_RATE=2
+      - DEADLINE_FRACTION=0.8
+      - MAX_VIOLATIONS=10
+      - SOCKET_DIR=/tmp/pvp_sockets
+    # Engine gets guaranteed resources — never starved by agents
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+        reservations:
+          cpus: "0.5"
+          memory: 128M
+
+  player_a:
+    build:
+      context: .
+      dockerfile: agent/Dockerfile
+    volumes:
+      - pvp_sockets:/tmp/pvp_sockets
+    environment:
+      - PLAYER_ID=player_a
+      - SOCKET_DIR=/tmp/pvp_sockets
+    # Agent A: resource-limited so it can't hoard
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+    depends_on:
+      - engine
+    # Switch agent type by overriding command:
+    command: ["python", "agent/normal.py"]
+
+  player_b:
+    build:
+      context: .
+      dockerfile: agent/Dockerfile
+    volumes:
+      - pvp_sockets:/tmp/pvp_sockets
+    environment:
+      - PLAYER_ID=player_b
+      - SOCKET_DIR=/tmp/pvp_sockets
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+    depends_on:
+      - engine
+    # Default: normal agent. Change to slow or spam for demos:
+    #   command: ["python", "agent/slow.py"]
+    #   command: ["python", "agent/spam.py"]
+    command: ["python", "agent/normal.py"]
